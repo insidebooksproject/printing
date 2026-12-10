@@ -244,6 +244,87 @@ class ConfigureLoggingTests(unittest.TestCase):
         self.assertIn("logging configured", stderr.getvalue())
 
 
+@contextlib.contextmanager
+def busy_log_file(name: str):
+    """Make opening the log file ``name`` fail, as while another process has it."""
+    real_open = SafeRotatingFileHandler._open  # pylint: disable=protected-access
+
+    def fake_open(handler):
+        if Path(handler.baseFilename).name == name:
+            raise PermissionError(13, "Permission denied", handler.baseFilename)
+        return real_open(handler)
+
+    with mock.patch.object(SafeRotatingFileHandler, "_open", fake_open):
+        yield
+
+
+class BusyLogFileTests(unittest.TestCase):
+    """A log file another process has open at startup (the laptops' log upload)."""
+
+    def setUp(self):
+        reset_logging()
+        tmp = tempfile.TemporaryDirectory()  # pylint: disable=consider-using-with
+        self.addCleanup(tmp.cleanup)
+        self.addCleanup(reset_logging)
+        self.log_dir = Path(tmp.name) / "logs"
+
+    def json_records(self, name: str) -> list[dict]:
+        for logger in (logging.getLogger("ibp_printing"), logging.getLogger()):
+            for handler in logger.handlers:
+                handler.flush()
+        lines = (self.log_dir / name).read_text(encoding="utf-8").splitlines()
+        return [json.loads(line) for line in lines]
+
+    def test_configure_logging_goes_on_and_opens_the_file_later(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            with busy_log_file("printer-watcher.jsonl"):
+                configure_logging(self.log_dir, app="watcher", console=False)
+                log_event(get_logger("x"), logging.INFO, "while busy")
+            log_event(get_logger("x"), logging.INFO, "after")
+
+        self.assertEqual(len(logging.getLogger("ibp_printing").handlers), 2)
+        text = (self.log_dir / "printer-watcher.log").read_text(encoding="utf-8")
+        self.assertIn("WARNING", text)
+        self.assertIn("log file could not be opened", text)
+        self.assertIn("file=printer-watcher.jsonl", text)
+        self.assertIn("PermissionError", text)
+        self.assertIn("while busy", text)
+        # The busy file missed what was logged meanwhile, then took the rest.
+        messages = [
+            record["msg"] for record in self.json_records("printer-watcher.jsonl")
+        ]
+        self.assertEqual(messages, ["after"])
+        # No "--- Logging error ---" traceback for the records it dropped.
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_configure_error_log_goes_on_and_opens_the_file_later(self):
+        stderr = io.StringIO()
+        with contextlib.redirect_stderr(stderr):
+            with busy_log_file("errors-watcher.jsonl"):
+                configure_logging(self.log_dir, app="watcher", console=False)
+                configure_error_log("watcher", log_dir=self.log_dir)
+            logging.getLogger("some.library").error("after")
+
+        text = (self.log_dir / "printer-watcher.log").read_text(encoding="utf-8")
+        self.assertIn("file=errors-watcher.jsonl", text)
+        messages = [
+            record["msg"] for record in self.json_records("errors-watcher.jsonl")
+        ]
+        self.assertEqual(messages, ["after"])
+        self.assertEqual(stderr.getvalue(), "")
+
+    def test_other_write_errors_are_still_reported(self):
+        configure_logging(self.log_dir, app="watcher", console=False)
+        stderr = io.StringIO()
+        with (
+            contextlib.redirect_stderr(stderr),
+            mock.patch.object(JsonFormatter, "format", side_effect=ValueError("boom")),
+        ):
+            log_event(get_logger("x"), logging.INFO, "unformattable")
+        self.assertIn("ValueError: boom", stderr.getvalue())
+
+
 class ConfigureErrorLogTests(unittest.TestCase):
     """configure_error_log."""
 

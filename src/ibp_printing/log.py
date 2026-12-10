@@ -292,6 +292,11 @@ class SafeRotatingFileHandler(RotatingFileHandler):
       notes the failure in the log itself, and does not try to rotate again
       for ``retry_interval_s`` (so a busy log is not renamed on every record).
 
+    A record it cannot write because of the file itself (an ``OSError``: the
+    file is open elsewhere, the disk is full) is dropped quietly, where the
+    standard handler prints a traceback to stderr for every such record; the
+    next record tries the file again.
+
     A custom ``namer``/``rotator`` is not supported; backups are plain renames.
     """
 
@@ -307,6 +312,11 @@ class SafeRotatingFileHandler(RotatingFileHandler):
         if self.clock() < self._retry_after:
             return False
         return super().shouldRollover(record)
+
+    def handleError(self, record: logging.LogRecord) -> None:
+        if isinstance(sys.exc_info()[1], OSError):
+            return
+        super().handleError(record)
 
     def doRollover(self) -> None:
         if self.stream:
@@ -406,6 +416,63 @@ def error_log_file_name(app: str = DEFAULT_APP) -> str:
     return f"errors-{_safe_app_name(app)}.jsonl"
 
 
+def _open_file_handler(
+    path: Path, *, max_bytes: int, backup_count: int
+) -> tuple[SafeRotatingFileHandler, Optional[OSError]]:
+    """A rotating handler for ``path``, and why it could not be opened yet.
+
+    Another process can hold a log file open for a moment: on the Windows
+    laptops the log upload copies this folder at sign-in, just as the label
+    watcher starts. That must not stop the application, so the handler then
+    opens the file with the first record it can write.
+    """
+    try:
+        handler = SafeRotatingFileHandler(
+            path, maxBytes=max_bytes, backupCount=backup_count, encoding="utf-8"
+        )
+        return handler, None
+    except OSError as exc:
+        handler = SafeRotatingFileHandler(
+            path,
+            maxBytes=max_bytes,
+            backupCount=backup_count,
+            encoding="utf-8",
+            delay=True,
+        )
+        return handler, exc
+
+
+def _warn_busy_log_files(busy: list[tuple[str, OSError]]) -> None:
+    """One WARNING per log file that could not be opened at startup."""
+    for name, exc in busy:
+        log_event(
+            logging.getLogger(LOGGER_NAME),
+            logging.WARNING,
+            "log file could not be opened; it opens with the first record it can",
+            file=name,
+            error=describe_exception(exc),
+        )
+
+
+def _add_file_handlers(
+    target: logging.Logger, log_dir: Path, formatters: dict[str, logging.Formatter]
+) -> list[tuple[str, OSError]]:
+    """Add a rotating handler per file name; return the files that were busy."""
+    busy: list[tuple[str, OSError]] = []
+    for filename, formatter in formatters.items():
+        handler, error = _open_file_handler(
+            log_dir / filename,
+            max_bytes=LOG_MAX_BYTES,
+            backup_count=LOG_BACKUP_COUNT,
+        )
+        if error is not None:
+            busy.append((filename, error))
+        handler.setFormatter(formatter)
+        handler.addFilter(add_context)
+        target.addHandler(handler)
+    return busy
+
+
 def configure_logging(
     log_dir: Optional[Path] = None,
     *,
@@ -430,6 +497,9 @@ def configure_logging(
     given directory and app. Records still propagate to the root logger, so a
     host application's own log file also receives them.
 
+    A file that cannot be opened (another process has it open) never raises:
+    it is opened with the first record it can take, and a WARNING says so.
+
     Returns:
         The directory logs are written to.
     """
@@ -445,19 +515,14 @@ def configure_logging(
             return log_dir
         _CONFIGURED_DIRS.add((log_dir, text_name))
 
-        for filename, formatter in (
-            (text_name, HumanFormatter()),
-            (json_name, JsonFormatter(app=app, version=version)),
-        ):
-            handler = SafeRotatingFileHandler(
-                log_dir / filename,
-                maxBytes=LOG_MAX_BYTES,
-                backupCount=LOG_BACKUP_COUNT,
-                encoding="utf-8",
-            )
-            handler.setFormatter(formatter)
-            handler.addFilter(add_context)
-            package_logger.addHandler(handler)
+        busy = _add_file_handlers(
+            package_logger,
+            log_dir,
+            {
+                text_name: HumanFormatter(),
+                json_name: JsonFormatter(app=app, version=version),
+            },
+        )
 
         # pythonw.exe has no stderr; a StreamHandler would fail on every record.
         has_console = any(
@@ -472,6 +537,7 @@ def configure_logging(
             stream.addFilter(add_context)
             package_logger.addHandler(stream)
 
+    _warn_busy_log_files(busy)
     log_event(
         package_logger,
         logging.INFO,
@@ -514,7 +580,8 @@ def configure_error_log(
     exceptions are logged.
 
     Safe to call more than once; the handler is only added the first time for
-    a given directory and app.
+    a given directory and app. As in :func:`configure_logging`, a file that
+    cannot be opened never raises.
 
     Returns:
         The directory the error log is written to.
@@ -526,16 +593,17 @@ def configure_error_log(
         if (log_dir, name) in _CONFIGURED_DIRS:
             return log_dir
         _CONFIGURED_DIRS.add((log_dir, name))
-        handler = SafeRotatingFileHandler(
+        handler, error = _open_file_handler(
             log_dir / name,
-            maxBytes=ERROR_LOG_MAX_BYTES,
-            backupCount=ERROR_LOG_BACKUP_COUNT,
-            encoding="utf-8",
+            max_bytes=ERROR_LOG_MAX_BYTES,
+            backup_count=ERROR_LOG_BACKUP_COUNT,
         )
         handler.setLevel(level)
         handler.setFormatter(JsonFormatter(app=app, version=version))
         handler.addFilter(add_context)
         logging.getLogger().addHandler(handler)
+    if error is not None:
+        _warn_busy_log_files([(name, error)])
     return log_dir
 
 
