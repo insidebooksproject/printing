@@ -35,10 +35,10 @@ This library is the one place that:
 
 ## Install
 
-Apps depend on a release tag (shippy, for both its apps, pins `v0.5.0`):
+Apps depend on a release tag (shippy, for both its apps, pins `v0.5.1`):
 
 ```sh
-uv add "ibp-printing @ git+https://github.com/insidebooksproject/printing@v0.5.0"
+uv add "ibp-printing @ git+https://github.com/insidebooksproject/printing@v0.5.1"
 ```
 
 Stations install the commands as uv tools from the `deploy` branch (see
