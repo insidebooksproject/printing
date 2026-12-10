@@ -515,6 +515,23 @@ class DiscoverTests(WindowsBackendTestCase):
             discovery.errors[0], "WMI USB query failed: RuntimeError: WMI is broken"
         )
 
+    def test_no_usable_queue_is_not_a_warning(self):
+        self.fake.usb_rows = []
+        with self.assertNoLogs("ibp_printing", level="WARNING"):
+            discovery = self.backend.discover()
+        self.assertEqual(discovery.usable, [])
+        self.assertEqual(discovery.errors, [])
+
+    def test_failed_scan_is_a_warning(self):
+        self.fake.wmi_error = RuntimeError("WMI is broken")
+        with self.assertLogs("ibp_printing", level="WARNING") as logs:
+            self.backend.discover()
+        (record,) = [r for r in logs.records if r.getMessage() == "discovery"]
+        self.assertEqual(
+            record.data["errors"],
+            ["WMI USB query failed: RuntimeError: WMI is broken"],
+        )
+
     def test_ghost_device_is_not_usable(self):
         self.fake.usb_rows = [
             wmi_row("USB\\VID_0922&PID_0028\\5&1&0&1", "DYMO", present=False),

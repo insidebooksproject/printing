@@ -167,9 +167,12 @@ class WindowsPrinterBackend(PrinterBackend):
         discovery = discovery_from(queues, usb_devices, errors)
         for candidate in discovery.candidates:
             log_event(logger, logging.DEBUG, "candidate", **candidate.to_log())
+        # No usable queue is ordinary: nothing is plugged in, or the printer is
+        # one that direct USB adds after this scan (the laptops' PM2411BTs,
+        # whose queues don't name a VID:PID). Only a failed scan is a warning.
         log_event(
             logger,
-            logging.INFO if discovery.usable else logging.WARNING,
+            logging.WARNING if errors else logging.INFO,
             "discovery",
             queues=[queue.name for queue in queues],
             usb_device_count=len(usb_devices),
