@@ -454,6 +454,25 @@ def _warn_busy_log_files(busy: list[tuple[str, OSError]]) -> None:
         )
 
 
+def _add_file_handlers(
+    target: logging.Logger, log_dir: Path, formatters: dict[str, logging.Formatter]
+) -> list[tuple[str, OSError]]:
+    """Add a rotating handler per file name; return the files that were busy."""
+    busy: list[tuple[str, OSError]] = []
+    for filename, formatter in formatters.items():
+        handler, error = _open_file_handler(
+            log_dir / filename,
+            max_bytes=LOG_MAX_BYTES,
+            backup_count=LOG_BACKUP_COUNT,
+        )
+        if error is not None:
+            busy.append((filename, error))
+        handler.setFormatter(formatter)
+        handler.addFilter(add_context)
+        target.addHandler(handler)
+    return busy
+
+
 def configure_logging(
     log_dir: Optional[Path] = None,
     *,
@@ -491,26 +510,19 @@ def configure_logging(
     package_logger = logging.getLogger(LOGGER_NAME)
     package_logger.setLevel(level)
 
-    busy: list[tuple[str, OSError]] = []
     with _CONFIGURE_LOCK:
         if (log_dir, text_name) in _CONFIGURED_DIRS:
             return log_dir
         _CONFIGURED_DIRS.add((log_dir, text_name))
 
-        for filename, formatter in (
-            (text_name, HumanFormatter()),
-            (json_name, JsonFormatter(app=app, version=version)),
-        ):
-            handler, error = _open_file_handler(
-                log_dir / filename,
-                max_bytes=LOG_MAX_BYTES,
-                backup_count=LOG_BACKUP_COUNT,
-            )
-            if error is not None:
-                busy.append((filename, error))
-            handler.setFormatter(formatter)
-            handler.addFilter(add_context)
-            package_logger.addHandler(handler)
+        busy = _add_file_handlers(
+            package_logger,
+            log_dir,
+            {
+                text_name: HumanFormatter(),
+                json_name: JsonFormatter(app=app, version=version),
+            },
+        )
 
         # pythonw.exe has no stderr; a StreamHandler would fail on every record.
         has_console = any(
