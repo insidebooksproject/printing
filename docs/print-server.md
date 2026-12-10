@@ -139,7 +139,9 @@ page to any other host.
 
 `server` and `print` write `printer-print-server.log` / `.jsonl` in
 `~/.local/state/ibp-printing/logs/` of the user running it (`/home/ibp/...`
-for the service), and INFO and above to stderr, which ends up in the journal:
+for the service), WARNING and above also to `errors-print-server.jsonl`
+there (what the station's log upload sends to the weekly error digest), and
+INFO and above to stderr, which ends up in the journal:
 
 ```sh
 journalctl -u ibp-print-server -f

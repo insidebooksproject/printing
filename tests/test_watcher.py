@@ -7,6 +7,7 @@ in test_watcher_recovery.py, which reuses the helpers defined here.
 # pylint: disable=missing-function-docstring,protected-access
 
 import argparse
+import json
 import logging
 import os
 import shutil
@@ -20,10 +21,11 @@ from typing import Any, Optional
 from unittest import mock
 
 from PIL import Image
+from printing_helpers import reset_logging
 
 import ibp_printing
 from ibp_printing.backends import PrinterBackend, PrintError
-from ibp_printing.log import configure_logging
+from ibp_printing.log import configure_logging, package_version
 from ibp_printing.models import (
     Discovery,
     JobOutcome,
@@ -869,6 +871,39 @@ class EndToEndTests(TempDirTest):
             self.assertEqual(code, watcher_main.EXIT_ALREADY_RUNNING)
             self.assertFalse(logs.exists())  # lock taken before logging opens files
         configure.assert_not_called()
+
+    def test_main_writes_warnings_and_errors_to_the_error_log(self) -> None:
+        # The weekly error digest reads errors-watcher.jsonl and nothing else.
+        logs = self.dir / "logs"
+        self.addCleanup(reset_logging)
+        with (
+            mock.patch.object(watcher_main, "configure_logging", quiet_configure),
+            mock.patch.object(
+                watcher_main, "default_state_dir", lambda: self.state_dir
+            ),
+            mock.patch.object(watcher_main, "_fatal_box"),
+        ):
+            code = watcher_main.main(
+                [
+                    "--config",
+                    str(self.dir / "none.toml"),
+                    "--watch-dir",
+                    str(self.dir / "gone"),
+                    "--log-dir",
+                    str(logs),
+                    "--once",
+                ]
+            )
+        self.assertEqual(code, watcher_main.EXIT_BAD_WATCH_DIR)
+        for handler in logging.getLogger().handlers:
+            handler.flush()
+        lines = (logs / "errors-watcher.jsonl").read_text(encoding="utf-8")
+        records = [json.loads(line) for line in lines.splitlines()]
+        found = [r for r in records if r["msg"] == "watch folder does not exist"]
+        self.assertEqual(len(found), 1, records)
+        self.assertEqual(found[0]["app"], "watcher")
+        self.assertEqual(found[0]["version"], package_version())
+        self.assertNotIn("label watcher starting", [r["msg"] for r in records])
 
     def test_no_console_refusal_shows_a_box_only_on_windows(self) -> None:
         state = self.dir / "state"

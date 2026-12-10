@@ -4,7 +4,6 @@ Also runnable as ``python -m ibp_printing.apps.watcher`` (or ``pythonw -m ...``)
 """
 
 import argparse
-import importlib.metadata
 import logging
 import os
 import signal
@@ -15,11 +14,13 @@ from typing import Any, Optional, Sequence
 
 import ibp_printing
 from ibp_printing.log import (
+    configure_error_log,
     configure_logging,
     describe_exception,
     get_logger,
     install_exception_hooks,
     log_event,
+    package_version,
 )
 from ibp_printing.shipping.paths import TO_PRINT_DIR, downloads_dir, to_print_dir
 from ibp_printing.apps.watcher.config import WatcherConfig, load_config
@@ -34,6 +35,8 @@ from ibp_printing.apps.watcher.state import (
 )
 
 logger = get_logger("apps.watcher")
+
+LOG_APP = "watcher"
 
 EXIT_OK = 0
 EXIT_ALREADY_RUNNING = 1
@@ -182,7 +185,10 @@ def run(argv: Optional[Sequence[str]] = None) -> int:
         return EXIT_ALREADY_RUNNING
 
     try:
-        configure_logging(config.log_dir, app="watcher", console=True)
+        version = package_version()
+        configure_logging(config.log_dir, app=LOG_APP, version=version, console=True)
+        # The weekly error digest reads only errors-<app>.jsonl.
+        configure_error_log(LOG_APP, version=version, log_dir=config.log_dir)
         if args.verbose:
             for handler in logging.getLogger("ibp_printing").handlers:
                 # File handlers subclass StreamHandler; only the console one changes.
@@ -194,7 +200,7 @@ def run(argv: Optional[Sequence[str]] = None) -> int:
             logger,
             logging.INFO,
             "label watcher starting",
-            version=_version(),
+            version=version,
             argv=sys.argv,
             config_file=str(config_path),
             config_file_exists=config_path.exists(),
@@ -338,13 +344,6 @@ def to_print_dirs(watch_dir: Path) -> list[Path]:
         ),
     )
     return [own] if same else [own, apps]
-
-
-def _version() -> str:
-    try:
-        return importlib.metadata.version("ibp-printing")
-    except Exception:  # pylint: disable=broad-exception-caught
-        return "unknown"
 
 
 def main(argv: Optional[Sequence[str]] = None) -> int:
