@@ -49,11 +49,13 @@ from ibp_printing.printers import LabelRole
 from ibp_printing.backends import PrintError
 from ibp_printing.log import (
     attempt,
+    configure_error_log,
     configure_logging,
     describe_exception,
     get_logger,
     install_exception_hooks,
     log_event,
+    package_version,
     quiet,
 )
 from ibp_printing.models import PrintResult
@@ -249,6 +251,7 @@ class PrintServer:
             logger,
             logging.INFO,
             "print server starting",
+            version=package_version(),
             address=list(self._httpd.server_address),
             preferred_printer=self.printers.preferred,
         )
@@ -470,7 +473,10 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
             diag_args + ["--test-print"] + ([args.printer] if args.printer else [])
         )
 
-    configure_logging(args.log_dir, app=LOG_APP)
+    version = package_version()
+    configure_logging(args.log_dir, app=LOG_APP, version=version)
+    # The weekly error digest reads only errors-<app>.jsonl.
+    configure_error_log(LOG_APP, version=version, log_dir=args.log_dir)
     install_exception_hooks()
     if args.command == "print":
         return print_file(args.image, args.printer)

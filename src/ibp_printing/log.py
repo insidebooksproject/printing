@@ -18,6 +18,7 @@ printer logs.
 import contextlib
 import contextvars
 import datetime
+import importlib.metadata
 import json
 import logging
 import os
@@ -616,6 +617,14 @@ def add_configure_hook(hook: Callable[[str], Any]) -> None:
     """Run ``hook(context)`` after each :func:`configure_logging` (once per hook)."""
     if hook not in _CONFIGURE_HOOKS:
         _CONFIGURE_HOOKS.append(hook)
+
+
+def package_version() -> str:
+    """The installed ibp-printing version, or ``"unknown"``."""
+    try:
+        return importlib.metadata.version("ibp-printing")
+    except Exception:  # pylint: disable=broad-exception-caught
+        return "unknown"
 
 
 def install_exception_hooks() -> None:

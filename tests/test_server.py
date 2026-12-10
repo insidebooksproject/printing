@@ -12,11 +12,18 @@ from typing import Optional
 from unittest import mock
 
 from PIL import Image
-from printing_helpers import FakeBackend, PrintError, dymo, quiet_logging
+from printing_helpers import (
+    FakeBackend,
+    PrintError,
+    dymo,
+    quiet_logging,
+    reset_logging,
+)
 
 import ibp_printing
 from ibp_printing import PrintQueue
 from ibp_printing.apps import server
+from ibp_printing.log import package_version
 from ibp_printing.models import JobOutcome, PrintResult
 
 LABEL = "iDPRT_SP310_0a5f:0001"
@@ -371,12 +378,39 @@ class CliTests(unittest.TestCase):
             path.write_bytes(png())
             with (
                 mock.patch.object(server, "configure_logging"),
+                mock.patch.object(server, "configure_error_log"),
                 mock.patch.object(server, "install_exception_hooks"),
                 mock.patch("builtins.print"),
             ):
                 code = server.main(["print", str(path)])
         self.assertEqual(code, 0)
         self.assertEqual(backend.sizes, [(1050, 420)])
+
+    def test_main_writes_warnings_and_errors_to_the_error_log(self):
+        # The weekly error digest reads errors-print-server.jsonl and nothing else.
+        ibp_printing.set_backend(RecordingBackend([], []))  # no printer at all
+        with tempfile.TemporaryDirectory() as tmp:
+            self.addCleanup(reset_logging)
+            path = Path(tmp) / "label.png"
+            path.write_bytes(png())
+            logs = Path(tmp) / "logs"
+            with (
+                mock.patch.object(server, "install_exception_hooks"),
+                mock.patch("builtins.print"),
+                mock.patch("sys.stderr", io.StringIO()),
+            ):
+                code = server.main(["--log-dir", str(logs), "print", str(path)])
+            reset_logging()  # close the files before the folder goes
+            lines = (logs / "errors-print-server.jsonl").read_text(encoding="utf-8")
+            names = sorted(p.name for p in logs.iterdir())
+        records = [json.loads(line) for line in lines.splitlines()]
+        self.assertEqual(code, 1)
+        self.assertIn("printer-print-server.jsonl", names)
+        self.assertTrue(records)
+        for record in records:
+            self.assertEqual(record["app"], "print-server")
+            self.assertEqual(record["version"], package_version())
+            self.assertIn(record["level"], ("WARNING", "ERROR", "CRITICAL"))
 
     def test_print_job_never_raises(self):
         printers = mock.Mock(spec=server.Printers)

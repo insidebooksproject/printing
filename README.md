@@ -445,7 +445,10 @@ the root logger; the root logger's level is left alone). It rotates at 5 MB
 and keeps 4 backups. The stations' log uploads copy the log directory to
 `ibp-server`, so this is how an app's errors reach the server's weekly error
 digest (the `meta` repo's `docs/error-reporting.md`). Call
-`install_exception_hooks()` too, so uncaught exceptions are logged:
+`install_exception_hooks()` too, so uncaught exceptions are logged. The
+label watcher (`errors-watcher.jsonl`) and `ibp-print-server`
+(`errors-print-server.jsonl`) do both themselves, with this package's
+version; an app of your own does it like this:
 
 ```python
 import ibp_printing
